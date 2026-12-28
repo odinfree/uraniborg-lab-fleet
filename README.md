@@ -90,3 +90,7 @@ Three scripts check the examples. None of them touches a real cluster.
 All three ran on macOS, and they run on a GitHub-hosted Ubuntu runner on every push. On that runner the rehearsal's agent runs without root. The network, systemd, NVIDIA and NAS mount files are templates that were not run. The launchd file was checked for syntax and not loaded. A Linux agent that runs as root, the way the service file sets it up, was not run. No model was loaded and nothing was measured. [examples/README.md](examples/README.md) lists the state of every file.
 
 These checks say what one throwaway machine could show. They say nothing about what runs in the lab.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
