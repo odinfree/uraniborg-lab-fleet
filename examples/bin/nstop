@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# nstop: ask the scheduler to stop jobs.
+#
+#   nstop JOB_ID [JOB_ID...]
+#
+# Give the whole job id. Nomad also accepts the start of an id when only one job
+# begins with it. nstop reports that the stop was requested, and
+# "nomad job status ID" shows when the job has ended.
+#
+# Reads the same settings as nrun: the environment first, then the file named by
+# NRUN_ENV (default ~/.config/nrun/env).
+set -u
+
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+
+if [ $# -eq 0 ]; then usage >&2; exit 2; fi
+case "$1" in -h | --help) usage; exit 0 ;; esac
+
+kept=""
+for v in NOMAD_ADDR NOMAD_CACERT NOMAD_TOKEN; do
+  if [ -n "${!v:-}" ]; then
+    kept="$kept $v"
+    printf -v "kept_$v" '%s' "${!v}"
+  fi
+done
+env_file="${NRUN_ENV:-$HOME/.config/nrun/env}"
+if [ -f "$env_file" ]; then
+  # shellcheck disable=SC1090
+  . "$env_file"
+fi
+for v in $kept; do
+  k="kept_$v"
+  export "$v=${!k}"
+done
+nomad_bin="${NOMAD_BIN:-nomad}"
+
+rc=0
+for id in "$@"; do
+  case "$id" in
+    '' | *[!A-Za-z0-9_./-]*)
+      echo "nstop: not a job id: $id" >&2
+      rc=1
+      continue
+      ;;
+  esac
+  if "$nomad_bin" job stop -detach -- "$id" > /dev/null; then
+    echo "stop requested: $id"
+  else
+    echo "nstop: failed: $id" >&2
+    rc=1
+  fi
+done
+exit $rc

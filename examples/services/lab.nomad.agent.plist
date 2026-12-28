@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Starts the Nomad agent on a Mac when its user logs in, and keeps it running.
+  Replace every placeholder, including the &lt; and &gt; around it.
+  Save as ~/Library/LaunchAgents/lab.nomad.agent.plist. See docs/scheduler.md.
+
+  A LaunchAgent runs only while its user is logged in. After a restart the Mac has to
+  log that user in before the agent starts. See docs/operations.md.
+
+  Template: checked with "plutil -lint". Not loaded as part of this repository's checks.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>lab.nomad.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>&lt;NOMAD_BIN&gt;</string>
+    <string>agent</string>
+    <string>-config=&lt;NOMAD_CONFIG_DIR&gt;</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- When the agent stops, leave the tasks it started alone. Without this key,
+       launchd ends every process that is left in the agent's process group. -->
+  <key>AbandonProcessGroup</key><true/>
+  <!-- An agent with many tasks and log files needs more open files than the default. -->
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key><integer>8192</integer>
+  </dict>
+  <key>WorkingDirectory</key><string>&lt;USER_FOLDER&gt;</string>
+  <key>StandardOutPath</key><string>&lt;NOMAD_LOG_FILE&gt;</string>
+  <key>StandardErrorPath</key><string>&lt;NOMAD_LOG_FILE&gt;</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Tasks inherit this PATH. Put the folders of your own tools in front. -->
+    <key>PATH</key><string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key><string>&lt;USER_FOLDER&gt;</string>
+  </dict>
+</dict>
+</plist>

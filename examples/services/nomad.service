@@ -1,0 +1,36 @@
+# systemd unit for the Nomad agent on a Linux node, after the unit in the Nomad
+# documentation. Save as /etc/systemd/system/nomad.service.
+# Template: not run as part of this repository's checks.
+
+[Unit]
+Description=Nomad agent
+Documentation=https://developer.hashicorp.com/nomad/docs
+Wants=network-online.target wg-quick@wg0.service
+After=network-online.target wg-quick@wg0.service
+# The two wg-quick names fit the overlay in docs/network.md. With another overlay,
+# name its unit instead, so that the agent starts after the overlay address exists.
+
+# Keep trying. After a power failure the overlay address may not exist yet.
+StartLimitIntervalSec=0
+
+[Service]
+# As written, the agent runs as root. Nomad's documentation asks for that on clients,
+# and the task field "user" needs it. Every task must then name an unprivileged user,
+# because a task that names none runs as root.
+# The stricter choice for a lab that only uses raw_exec: add the line
+#   User=<WORK_USER>
+# and every task runs as that user. See "Who a task runs as" in docs/scheduler.md.
+ExecReload=/bin/kill -HUP $MAINPID
+ExecStart=<NOMAD_BIN> agent -config <NOMAD_CONFIG_DIR>
+# Stopping or restarting the agent leaves its tasks alone.
+KillMode=process
+KillSignal=SIGINT
+LimitNOFILE=65536
+LimitNPROC=infinity
+Restart=on-failure
+RestartSec=5
+TasksMax=infinity
+OOMScoreAdjust=-1000
+
+[Install]
+WantedBy=multi-user.target

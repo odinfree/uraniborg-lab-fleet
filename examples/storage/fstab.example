@@ -1,0 +1,17 @@
+# Lines for /etc/fstab on a Linux node: one line per share, mounted on first use.
+# Needs the package cifs-utils. See docs/storage.md.
+# Template: not run as part of this repository's checks.
+#
+# The account and password live in a file that only root can read:
+#   /etc/nas-credentials   (mode 600)
+#     username=<NAS_ACCOUNT>
+#     password=<NAS_PASSWORD>
+# Give every machine its own account on the NAS.
+#
+# "seal" asks for encryption on the wire. "nofail" lets the machine boot without the
+# NAS. The two modes give access to <WORK_USER> and <WORK_GROUP> only. Check who is in
+# that group, and what the NAS itself allows that account.
+
+//<NAS_HOST>/models   <MOUNT_ROOT>/models   cifs  credentials=/etc/nas-credentials,uid=<WORK_USER>,gid=<WORK_GROUP>,file_mode=0640,dir_mode=0750,ro,vers=3.1.1,seal,_netdev,nofail,x-systemd.automount  0  0
+//<NAS_HOST>/results  <MOUNT_ROOT>/results  cifs  credentials=/etc/nas-credentials,uid=<WORK_USER>,gid=<WORK_GROUP>,file_mode=0640,dir_mode=0750,rw,vers=3.1.1,seal,_netdev,nofail,x-systemd.automount  0  0
+//<NAS_HOST>/notes    <MOUNT_ROOT>/notes    cifs  credentials=/etc/nas-credentials,uid=<WORK_USER>,gid=<WORK_GROUP>,file_mode=0640,dir_mode=0750,rw,vers=3.1.1,seal,_netdev,nofail,x-systemd.automount  0  0

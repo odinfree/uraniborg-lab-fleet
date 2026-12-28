@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# nrun: submit one command as one batch job to a Nomad cluster.
+#
+#   nrun --lane LANE --name NAME [--pool mac|linux|gpu] [--host NODE] [--cores N]
+#        [--mem-mb M] [--gpu] [--priority P] [--cwd DIR] [--user OSUSER] [--dry-run]
+#        -- COMMAND [ARG...]
+#
+# One argument after "--" is run as bash source, so quote a pipeline or a list:
+#   nrun --lane docs --name build -- 'make clean && make all'
+# Several arguments are run as one command with exactly those arguments:
+#   nrun --lane docs --name build -- make -j 4 all
+#
+# Prints the job id. Then, each on its own:
+#   nomad job status ID
+#   nomad alloc logs -f -job ID
+#   nstop ID
+# The nomad commands read the environment only. Load the settings file first when
+# NOMAD_ADDR is not set:  . ~/.config/nrun/env
+#
+# The scheduler address, CA file and token come from the environment (NOMAD_ADDR,
+# NOMAD_CACERT, NOMAD_TOKEN). What is not set there is read from the file named by
+# NRUN_ENV (default ~/.config/nrun/env). The job template is the file named by
+# NRUN_TEMPLATE (default ~/.config/nrun/run.nomad.hcl).
+#
+# NRUN_ROOT_POOLS (default "linux gpu") names the pools whose agents run as root. A job
+# for one of them must name an unprivileged task user, with --user or NRUN_USER.
+# nrun refuses the task user root and numeric users. It cannot see who an agent runs
+# as, so keep NRUN_ROOT_POOLS true to your setup.
+set -euo pipefail
+
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+die() { echo "nrun: $*" >&2; exit 2; }
+is_number() { case "$1" in '' | *[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+is_name() { case "$1" in '' | *[!A-Za-z0-9_.-]*) return 1 ;; *) return 0 ;; esac; }
+
+# Read the settings file. What the caller already has in the environment wins.
+kept=""
+for v in NOMAD_ADDR NOMAD_CACERT NOMAD_TOKEN NRUN_USER NRUN_POOL NRUN_ROOT_POOLS; do
+  if [ -n "${!v:-}" ]; then
+    kept="$kept $v"
+    printf -v "kept_$v" '%s' "${!v}"
+  fi
+done
+env_file="${NRUN_ENV:-$HOME/.config/nrun/env}"
+if [ -f "$env_file" ]; then
+  # shellcheck disable=SC1090
+  . "$env_file"
+fi
+for v in $kept; do
+  k="kept_$v"
+  export "$v=${!k}"
+done
+
+nomad_bin="${NOMAD_BIN:-nomad}"
+template="${NRUN_TEMPLATE:-$HOME/.config/nrun/run.nomad.hcl}"
+root_pools="${NRUN_ROOT_POOLS-linux gpu}"
+
+lane="" name="" pool="${NRUN_POOL:-linux}" host="" cores=2 mem=4096 gpu=false
+prio=50 cwd="" user="" dry=false
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --lane | --name | --pool | --host | --cores | --mem-mb | --priority | --cwd | --user)
+      [ $# -ge 2 ] || die "$1 needs a value"
+      case "$1" in
+        --lane) lane=$2 ;;
+        --name) name=$2 ;;
+        --pool) pool=$2 ;;
+        --host) host=$2 ;;
+        --cores) cores=$2 ;;
+        --mem-mb) mem=$2 ;;
+        --priority) prio=$2 ;;
+        --cwd) cwd=$2 ;;
+        --user) user=$2 ;;
+      esac
+      shift 2
+      ;;
+    --gpu) gpu=true; shift ;;
+    --dry-run) dry=true; shift ;;
+    --) shift; break ;;
+    -h | --help) usage; exit 0 ;;
+    *) die "unknown option $1 (see --help)" ;;
+  esac
+done
+
+if [ -z "$lane" ] || [ -z "$name" ] || [ $# -eq 0 ]; then usage >&2; exit 2; fi
+if [ "$gpu" = true ]; then pool=gpu; fi
+is_name "$lane" || die "--lane may hold letters, digits, dots, dashes and underscores only"
+is_name "$name" || die "--name may hold letters, digits, dots, dashes and underscores only"
+is_name "$pool" || die "--pool is not a pool name"
+if [ -n "$host" ]; then is_name "$host" || die "--host is not a node name"; fi
+if ! is_number "$cores" || [ "$cores" -lt 1 ]; then die "--cores must be a whole number, 1 or more"; fi
+if ! is_number "$mem" || [ "$mem" -lt 1 ]; then die "--mem-mb must be a whole number, 1 or more"; fi
+if ! is_number "$prio" || [ "$prio" -lt 1 ] || [ "$prio" -gt 100 ]; then
+  die "--priority must be a whole number from 1 to 100"
+fi
+if [ -n "$cwd" ]; then
+  case "$cwd" in
+    /*) ;;
+    *) die "--cwd must be an absolute path on the target node" ;;
+  esac
+  case "$cwd" in *"'"* | *$'\n'*) die "--cwd must not contain a single quote or a line break" ;; esac
+fi
+[ -f "$template" ] || die "job template not found: $template"
+
+# On a pool whose agent runs as root, a task that names no user runs as root.
+case " $root_pools " in
+  *" $pool "*)
+    if [ -z "$user" ]; then user="${NRUN_USER:-}"; fi
+    [ -n "$user" ] || die "a job for the pool $pool needs a task user: give --user or set NRUN_USER"
+    ;;
+esac
+if [ -n "$user" ]; then
+  is_name "$user" || die "--user is not a user name"
+  if is_number "$user" || [ "$user" = root ]; then die "nrun does not submit jobs that run as root, and --user takes a name"; fi
+fi
+
+# One argument is bash source. Several arguments are one command, and quoting them
+# keeps each argument whole.
+if [ $# -eq 1 ]; then
+  cmd=$1
+else
+  printf -v cmd '%q ' "$@"
+  cmd="${cmd% }"
+fi
+
+# The Nomad client reads the task config once more when the task starts and treats
+# a dollar sign or percent sign followed by an opening brace as its own syntax.
+# Double them so that shell text such as ${VAR} reaches bash unchanged.
+# (Plain variables on purpose: bash 3.2 on macOS keeps quotes inside ${var//a/b}.)
+dl='${'; dl2='$${'; pc='%{'; pc2='%%{'
+cmd="${cmd//$dl/$dl2}"; cmd="${cmd//$pc/$pc2}"
+cwd="${cwd//$dl/$dl2}"; cwd="${cwd//$pc/$pc2}"
+
+# The random part keeps two submits in the same second apart. The scheduler also
+# refuses an id that exists already (-check-index 0 below).
+stamp="$(date -u +%Y%m%dT%H%M%SZ)-$(printf '%04x' "$RANDOM")"
+jobid="$lane-$name-$stamp"
+
+# No double slash in this path: Nomad reads "//" in a job file path as a subfolder marker.
+tmpdir="${TMPDIR:-/tmp}"
+work="$(mktemp -d "${tmpdir%/}/nrun.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+sed "s/__JOBNAME__/$jobid/" "$template" > "$work/job.nomad.hcl"
+
+vars=(
+  -var "lane=$lane" -var "cmd=$cmd" -var "cwd=$cwd" -var "pool=$pool" -var "host=$host"
+  -var "cores=$cores" -var "mem_mb=$mem" -var "gpu=$gpu" -var "priority=$prio" -var "user=$user"
+)
+
+if [ "$dry" = true ]; then
+  "$nomad_bin" job run -output "${vars[@]}" "$work/job.nomad.hcl"
+  exit 0
+fi
+
+"$nomad_bin" job run -detach -check-index 0 "${vars[@]}" "$work/job.nomad.hcl" > /dev/null
+echo "$jobid"
+printf '  nomad job status %s\n  nomad alloc logs -f -job %s\n  nstop %s\n' "$jobid" "$jobid" "$jobid" >&2

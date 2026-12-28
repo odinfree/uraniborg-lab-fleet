@@ -1,0 +1,20 @@
+# Your private names for the leak checker. Keep that list outside the repository and
+# name it in OPSEC_DENYLIST. This line covers a list that is kept here anyway.
+.opsec-denylist
+
+# Filled-in copies of the examples, and anything that looks like a secret.
+*.local.hcl
+*.local.conf
+*.local.plist
+*.local.service
+*.pem
+*.key
+*.token
+*.snap
+privatekey
+publickey
+wg[0-9]*.conf
+.env
+.env.*
+
+.DS_Store
